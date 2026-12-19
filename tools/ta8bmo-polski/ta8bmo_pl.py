@@ -26,7 +26,11 @@ Dodatkowo (decyzja M0SQQ):
     prolog; skrypt wymaga dokładnie jednej takiej funkcji, dokładnie dwóch
     wywołań i instrukcji "movs r0,#imm" przed każdym,
   - napis "All Mode vX.Y.Z" na tej stronie zamieniony na "vX.Y.Z PL M0SQQ"
-    (ta sama długość, kredyt TA8BMO zostaje).
+    (ta sama długość, kredyt TA8BMO zostaje),
+  - usunięte zdjęcie TA8BMO (ostatnia strona Credits): dane zdjęcia
+    (96x171, 8 bit szarości, 16416 B) zastąpione obrazem ze znakiem M0SQQ
+    (znak_m0sqq_96x171.gray, generator gen_znak.py). Kod rysujący bez zmian;
+    skrypt znajduje adres zdjęcia w instrukcji ldr pętli rysującej.
 
 Użycie:
   python3 ta8bmo_pl.py WEJSCIE_EN.bin WYJSCIE_PL.bin
@@ -48,6 +52,15 @@ FLASH_BASE = 0x0800C000
 # sub sp,#0x14; movs r3,#1; movs r2,#15; movs r0,#0x4d
 FLAG_FUNC_SIG = bytes.fromhex("2de9f04f0146044685b001230f224d20")
 NOP2 = b"\x00\xbf\x00\xbf"
+
+# Pętla rysująca zdjęcie (v2.0.4), środek i koniec - bez instrukcji BL, więc
+# niezależne od adresów: cmp r0,#0; ite eq; moveq fp,#0; movne fp,#0xff; movs r7,#0;
+# adds r6,#0x1f; movs r1,#0xa0; cmp r4,#0x7f; bhi; add sl,r7,r2; mla sb,r1,r4,r6; mov r8,#0
+PHOTO_LOOP_SIG = bytes.fromhex("00280cbf4ff0000b4ff0ff0b00271f36a0217f2c1bd807eb020a01fb04694ff00008")
+# adds r7,#0x60; movw r3,#0x4020; cmp r7,r3; add r4,r4,#1; bne
+PHOTO_LOOP_END = bytes.fromhex("603744f220039f4204f10104dad1")
+PHOTO_SIZE = 96 * 171
+ZNAK_DEFAULT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "znak_m0sqq_96x171.gray")
 
 # Polskie litery -> kody znaków czcionki OpenGD77 (HX8353E_charset.h).
 # ó/Ó są w Latin-1 (0xF3/0xD3), reszta jest przemapowana.
@@ -133,6 +146,28 @@ def find_flag_calls(fw):
     return func, calls
 
 
+def find_photo(fw):
+    def once(pat, what):
+        hits = [i for i in range(len(fw) - len(pat)) if fw.startswith(pat, i)]
+        if len(hits) != 1:
+            raise ValueError("%s: %d dopasowań (oczekiwano 1)" % (what, len(hits)))
+        return hits[0]
+    sig = once(PHOTO_LOOP_SIG, "pętla zdjęcia")
+    end = once(PHOTO_LOOP_END, "koniec pętli zdjęcia") + len(PHOTO_LOOP_END)
+    if not 0 < end - sig < 0x80:
+        raise ValueError("pętla zdjęcia: nieoczekiwany układ")
+    ldr = sig - 2  # ldr r2,[pc,#imm] - adres zdjęcia
+    if fw[ldr + 1] != 0x4A:
+        raise ValueError("pętla zdjęcia: brak ldr r2,[pc,#imm]")
+    lit = ((ldr + 4) & ~3) + fw[ldr] * 4
+    photo = int.from_bytes(fw[lit:lit + 4], "little") - FLASH_BASE
+    if not (0 <= photo and photo + PHOTO_SIZE <= len(fw)):
+        raise ValueError("pętla zdjęcia: adres zdjęcia poza plikiem")
+    if int.from_bytes(fw[end - 12:end - 8], "little") != 0x0320F244 or PHOTO_SIZE != 0x4020:
+        raise ValueError("pętla zdjęcia: inny rozmiar zdjęcia niż 96x171")
+    return sig, photo
+
+
 def find_version_string(fw):
     key = b"All Mode v"
     i = fw.find(key)
@@ -146,7 +181,7 @@ def find_version_string(fw):
     return i, end + 1, old, new + b"\0" * (end + 1 - i - len(new))
 
 
-def patch(fw, rows):
+def patch(fw, rows, znak):
     start, end = find_table(fw)
     out = bytearray(fw)
     for idx, name, en, pl in rows:
@@ -170,10 +205,16 @@ def patch(fw, rows):
     vs, ve, vold, vnew = find_version_string(fw)
     out[vs:ve] = vnew
     allowed.update(range(vs, ve))
+    if len(znak) != PHOTO_SIZE:
+        raise ValueError("obraz znaku ma %d B, oczekiwano %d" % (len(znak), PHOTO_SIZE))
+    psig, photo = find_photo(fw)
+    out[photo:photo + PHOTO_SIZE] = znak
+    allowed.update(range(photo, photo + PHOTO_SIZE))
     changed = [i for i in range(len(fw)) if fw[i] != out[i]]
     if len(out) != len(fw) or any(i not in allowed for i in changed):
         raise ValueError("zmiana poza dozwolonymi obszarami - przerwano")
-    info = {"flag_func": func, "flag_calls": calls, "version": (vs, vold, vnew.rstrip(b"\0").decode())}
+    info = {"flag_func": func, "flag_calls": calls, "version": (vs, vold, vnew.rstrip(b"\0").decode()),
+            "photo": (psig, photo)}
     return bytes(out), start, end, changed, info
 
 
@@ -182,11 +223,12 @@ def main():
     ap.add_argument("wejscie", help="oficjalny plik ..._EN.bin")
     ap.add_argument("wyjscie", help="plik wynikowy z polskim menu")
     ap.add_argument("--tsv", default=TSV_DEFAULT, help="tabela tłumaczeń (domyślnie pl_ta8bmo.tsv)")
+    ap.add_argument("--znak", default=ZNAK_DEFAULT, help="obraz 96x171 szarości w miejsce zdjęcia")
     a = ap.parse_args()
 
     fw = open(a.wejscie, "rb").read()
     try:
-        out, start, end, changed, info = patch(fw, load_tsv(a.tsv))
+        out, start, end, changed, info = patch(fw, load_tsv(a.tsv), open(a.znak, "rb").read())
     except ValueError as e:
         print("BŁĄD: %s" % e, file=sys.stderr)
         return 1
@@ -202,6 +244,9 @@ def main():
         FLASH_BASE + info["flag_func"], ", ".join("0x%08X" % (FLASH_BASE + c) for c in info["flag_calls"])))
     vs, vold, vnew = info["version"]
     print("Napis   : 0x%08X %r -> %r" % (FLASH_BASE + vs, vold, vnew))
+    psig, photo = info["photo"]
+    print("Zdjęcie : dane 0x%08X (%d B, pętla 0x%08X) -> obraz znaku M0SQQ" % (
+        FLASH_BASE + photo, PHOTO_SIZE, FLASH_BASE + psig))
     print("Zmienione bajty: %d, wszystkie w dozwolonych obszarach; rozmiar bez zmian (%d B)" % (len(changed), len(out)))
     return 0
 
