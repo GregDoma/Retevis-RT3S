@@ -17,7 +17,16 @@ Zabezpieczenia (skrypt przerywa, jeśli którekolwiek nie jest spełnione):
   - wszystkie 295 pól ma bajt 0 na końcu, a ich angielska treść zgadza się
     co do bajtu z kolumną EN w pl_ta8bmo.tsv (czyli układ tabeli jest ten sam),
   - każdy polski tekst ma najwyżej 16 bajtów po zamianie na kodowanie czcionki,
-  - po zapisie różnią się tylko bajty wewnątrz tabeli.
+  - po zapisie różnią się tylko bajty wewnątrz tabeli i dwóch poprawek niżej.
+
+Dodatkowo (decyzja M0SQQ):
+  - usunięta flaga turecka na stronie Credits (Developed by / TA8BMO):
+    oba wywołania BL funkcji rysującej flagę (półksiężyc + gwiazda) zastąpione
+    dwiema instrukcjami NOP (4 B na wywołanie). Funkcję rozpoznaje 16-bajtowy
+    prolog; skrypt wymaga dokładnie jednej takiej funkcji, dokładnie dwóch
+    wywołań i instrukcji "movs r0,#imm" przed każdym,
+  - napis "All Mode vX.Y.Z" na tej stronie zamieniony na "vX.Y.Z PL M0SQQ"
+    (ta sama długość, kredyt TA8BMO zostaje).
 
 Użycie:
   python3 ta8bmo_pl.py WEJSCIE_EN.bin WYJSCIE_PL.bin
@@ -33,6 +42,12 @@ MAGIC = b"GD77LANG"
 VERSION = b"\x00\x00\x00\x03"
 FIELD_LEN = 17
 FIELDS = 295
+FLASH_BASE = 0x0800C000
+
+# Prolog funkcji rysującej flagę (v2.0.4): push.w {r4-r11,lr}; mov r1,r0; mov r4,r0;
+# sub sp,#0x14; movs r3,#1; movs r2,#15; movs r0,#0x4d
+FLAG_FUNC_SIG = bytes.fromhex("2de9f04f0146044685b001230f224d20")
+NOP2 = b"\x00\xbf\x00\xbf"
 
 # Polskie litery -> kody znaków czcionki OpenGD77 (HX8353E_charset.h).
 # ó/Ó są w Latin-1 (0xF3/0xD3), reszta jest przemapowana.
@@ -90,6 +105,47 @@ def find_table(fw):
     return start, end
 
 
+def bl_target(fw, off):
+    h1 = fw[off] | (fw[off + 1] << 8)
+    h2 = fw[off + 2] | (fw[off + 3] << 8)
+    if (h1 & 0xF800) != 0xF000 or (h2 & 0xD000) != 0xD000:
+        return None
+    s = (h1 >> 10) & 1
+    i1 = 1 - (((h2 >> 13) & 1) ^ s)
+    i2 = 1 - (((h2 >> 11) & 1) ^ s)
+    imm = (s << 24) | (i1 << 23) | (i2 << 22) | ((h1 & 0x3FF) << 12) | ((h2 & 0x7FF) << 1)
+    if s:
+        imm -= 1 << 25
+    return off + 4 + imm
+
+
+def find_flag_calls(fw):
+    hits = [i for i in range(0, len(fw) - len(FLAG_FUNC_SIG), 2) if fw.startswith(FLAG_FUNC_SIG, i)]
+    if len(hits) != 1:
+        raise ValueError("funkcja flagi: %d dopasowań prologu (oczekiwano 1)" % len(hits))
+    func = hits[0]
+    calls = [i for i in range(0, len(fw) - 4, 2) if bl_target(fw, i) == func]
+    if len(calls) != 2:
+        raise ValueError("funkcja flagi: %d wywołań BL (oczekiwano 2)" % len(calls))
+    for c in calls:
+        if fw[c - 1] != 0x20:  # movs r0,#imm tuż przed BL
+            raise ValueError("wywołanie flagi 0x%X: brak movs r0,#imm przed BL" % (FLASH_BASE + c))
+    return func, calls
+
+
+def find_version_string(fw):
+    key = b"All Mode v"
+    i = fw.find(key)
+    if i < 0 or fw.find(key, i + 1) >= 0:
+        raise ValueError("napis 'All Mode v...' nie występuje dokładnie raz")
+    end = fw.index(b"\0", i)
+    old = fw[i:end].decode("ascii")
+    new = ("v%s PL M0SQQ" % old[len("All Mode v"):]).encode("ascii")
+    if len(new) > len(old):
+        raise ValueError("nowy napis dłuższy niż %r" % old)
+    return i, end + 1, old, new + b"\0" * (end + 1 - i - len(new))
+
+
 def patch(fw, rows):
     start, end = find_table(fw)
     out = bytearray(fw)
@@ -106,10 +162,19 @@ def patch(fw, rows):
         if not 0 < len(enc) <= FIELD_LEN - 1:
             raise ValueError("pole %d (%s): %r ma %d B (dozwolone 1..16)" % (idx, name, pl, len(enc)))
         out[off:off + FIELD_LEN] = enc + b"\0" * (FIELD_LEN - len(enc))
+    allowed = set(range(start, end))
+    func, calls = find_flag_calls(fw)
+    for c in calls:
+        out[c:c + 4] = NOP2
+        allowed.update(range(c, c + 4))
+    vs, ve, vold, vnew = find_version_string(fw)
+    out[vs:ve] = vnew
+    allowed.update(range(vs, ve))
     changed = [i for i in range(len(fw)) if fw[i] != out[i]]
-    if len(out) != len(fw) or any(i < start or i >= end for i in changed):
-        raise ValueError("zmiana poza tabelą - przerwano")
-    return bytes(out), start, end, changed
+    if len(out) != len(fw) or any(i not in allowed for i in changed):
+        raise ValueError("zmiana poza dozwolonymi obszarami - przerwano")
+    info = {"flag_func": func, "flag_calls": calls, "version": (vs, vold, vnew.rstrip(b"\0").decode())}
+    return bytes(out), start, end, changed, info
 
 
 def main():
@@ -121,7 +186,7 @@ def main():
 
     fw = open(a.wejscie, "rb").read()
     try:
-        out, start, end, changed = patch(fw, load_tsv(a.tsv))
+        out, start, end, changed, info = patch(fw, load_tsv(a.tsv))
     except ValueError as e:
         print("BŁĄD: %s" % e, file=sys.stderr)
         return 1
@@ -132,8 +197,12 @@ def main():
         f.write(out)
     print("Wejście : %s  sha256 %s" % (a.wejscie, hashlib.sha256(fw).hexdigest()))
     print("Wyjście : %s  sha256 %s" % (a.wyjscie, hashlib.sha256(out).hexdigest()))
-    print("Tabela  : 0x%X-0x%X w pliku (adres 0x%08X), %d pól" % (start, end, 0x0800C000 + start, FIELDS))
-    print("Zmienione bajty: %d, wszystkie wewnątrz tabeli; rozmiar bez zmian (%d B)" % (len(changed), len(out)))
+    print("Tabela  : 0x%X-0x%X w pliku (adres 0x%08X), %d pól" % (start, end, FLASH_BASE + start, FIELDS))
+    print("Flaga   : funkcja 0x%08X, wywołania %s -> NOP" % (
+        FLASH_BASE + info["flag_func"], ", ".join("0x%08X" % (FLASH_BASE + c) for c in info["flag_calls"])))
+    vs, vold, vnew = info["version"]
+    print("Napis   : 0x%08X %r -> %r" % (FLASH_BASE + vs, vold, vnew))
+    print("Zmienione bajty: %d, wszystkie w dozwolonych obszarach; rozmiar bez zmian (%d B)" % (len(changed), len(out)))
     return 0
 
 

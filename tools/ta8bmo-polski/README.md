@@ -18,7 +18,16 @@ Licencja jak OpenGD77: bez użytku komercyjnego.
   przez przesunięcie od początku tabeli, nie przez treść.
 
 `ta8bmo_pl.py` bierze oficjalny plik **EN** i wpisuje polską tabelę w to samo
-miejsce. Nie zmienia się żaden bajt kodu ani rozmiar pliku.
+miejsce. Rozmiar pliku się nie zmienia.
+
+Dodatkowo, na stronie Credits (Developed by / TA8BMO):
+- **flaga turecka usunięta**: oba wywołania funkcji rysującej flagę (półksiężyc
+  i gwiazda, `drawTurkishFlag` z v1.2) zastąpione dwiema instrukcjami NOP
+  (2 x 4 B kodu). Funkcja zostaje w pliku, ale nikt jej nie woła. Wynik tej
+  funkcji (void) nie jest dalej używany, kolejna wywoływana funkcja nie czyta r0.
+- **znak M0SQQ**: napis `All Mode v2.0.4` zamieniony na `v2.0.4 PL M0SQQ`
+  (ta sama długość, 15 znaków). Napis jest używany tylko na tej stronie.
+  Kredyt „Developed by TA8BMO” zostaje.
 
 ## Użycie
 
@@ -29,7 +38,9 @@ python3 tools/ta8bmo-polski/ta8bmo_pl.py OpenMDUV380_TA8BMO_v2.0.4_MD-UV390_5W_E
 Plik wejściowy: z [wydań TA8BMO](https://github.com/TA8BMO/OpenGD77-TA8BMO/releases),
 wariant `_EN.bin`. RT3S / MD-UV380 = wariant **5W**; `PLUS_10W` tylko dla MD-UV390 Plus 10W.
 
-Skrypt przerywa pracę, jeśli: znacznik `GD77LANG` nie występuje dokładnie raz,
+Skrypt przerywa pracę, jeśli: prolog funkcji flagi nie występuje dokładnie raz,
+nie ma dokładnie dwóch jej wywołań poprzedzonych `movs r0,#imm`, napis
+`All Mode v…` nie występuje dokładnie raz, znacznik `GD77LANG` nie występuje dokładnie raz,
 wersja tabeli ≠ 3, którekolwiek z 295 pól różni się od kolumny EN w
 `pl_ta8bmo.tsv`, polski tekst ma więcej niż 16 bajtów albo zmiana wypadłaby
 poza tabelę. Plik DE, FR itd. albo inna wersja z innym układem zostanie odrzucony.
@@ -38,10 +49,12 @@ Sprawdzone na v2.0.4 (2026-12-19):
 
 | Wejście (EN) | sha256 wejścia | sha256 wyniku (PL) |
 | --- | --- | --- |
-| `..._MD-UV390_5W_EN.bin` (890 320 B) | `ccebb478…a44655dc` | `e6e79a25…8725aeabd` |
-| `..._MD-UV390_PLUS_10W_EN.bin` (890 280 B) | `c8194bc2…db31932e` | `604f0be5…1759000fd` |
+| `..._MD-UV390_5W_EN.bin` (890 320 B) | `ccebb478…a44655dc` | `0a14640a…612893da` |
+| `..._MD-UV390_PLUS_10W_EN.bin` (890 280 B) | `c8194bc2…db31932e` | `5a684307…b80df5a9` |
 
-Tabela: przesunięcie 0xC6304–0xC769B w pliku (adres 0x080D2304), 1699 zmienionych bajtów.
+1722 zmienione bajty: tabela 0xC6304–0xC769B (adres 0x080D2304, 1699 B), wywołania
+flagi (5W: 0x0803FA7A i 0x0803FACA; 10W: 0x0803FA8E i 0x0803FADE, 8 B), napis
+wersji (5W: 0x0806D0D8; 10W: 0x0806D082).
 
 ## Co zostaje po angielsku
 
