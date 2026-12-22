@@ -44,4 +44,11 @@ Hiszpański trzeba wyłączyć, bo oba języki razem nie mieszczą się w 720 KB
 - Symulator, ekran 160x128: 0 błędów układu. Na ekranach innych radii kilka dłuższych nazw jest skracanych.
 - SHA-256 pliku próbnego `RadioFoundry_RT3S_5W_PL_M0SQQ.bin`: `2803df4e9f4282044138c61b703b67f71f90581ef2464565a33d9908faa4bffa`.
 - **Nie sprawdzono na radiu.**
-- Obraz nie zawiera kodeka AMBE. Instalator zachowuje go z radia albo bierze z pliku fabrycznego.
+- Obraz nie zawiera kodeka AMBE. Trzeba go wziąć z fabrycznego firmware TYT MD-UV380 lub Retevis RT3S
+  (lista w `docs/spec/codec-mduv380.md` RadioFoundry), np. `MD-UV380(CSV)-V19.74.bin` ze strony TYT.
+  - Instalator WWW: własny `.bin` w „Use my own firmware build” i plik fabryczny w kroku „Voice Codec”. Pliku
+    z dołączonym kodekiem instalator WWW nie przyjmuje.
+  - Program `rfoundry`: `tools/codec_extract.py --stock PLIK_FABRYCZNY --board mduv380 --image OBRAZ.bin -o WYNIK.bin`,
+    potem `rfoundry flash WYNIK.bin --stock PLIK_FABRYCZNY`.
+  - Kodek z MD-9600, używany przez OpenGD77, nie jest uznawany dla RT3S i zostaje nadpisany przy instalacji.
+  - Kodek jest zastrzeżony (DVSI). Złożonego pliku nie wolno umieszczać w tym repo.
